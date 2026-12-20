@@ -28,6 +28,7 @@
   const MAX_TARGETS = 1024;
   const DEFAULT_CONCURRENCY = 6;
   const REQUEST_TIMEOUT_MS = 12000;
+  const DISCOVERY_BATCH_SIZE = 60;
 
   let abortController = null;
   let scanning = false;
@@ -35,6 +36,8 @@
   let checkedCount = 0;
   let foundCount = 0;
   let totalCount = 0;
+  let discoveryOffset = 0;
+  let discoveryCache = null; // { fetchedAt, servers: [...] }
 
   // ---------- Utilities ----------
   function setStatus(message, mode) {
@@ -301,57 +304,31 @@
     return host + ":" + port;
   }
 
-  function isPublicIPv4Int(n) {
-    const a = (n >>> 24) & 255;
-    const b = (n >>> 16) & 255;
-    const c = (n >>> 8) & 255;
-    const d = n & 255;
-
-    if (a === 0) return false;                          // 0.0.0.0/8
-    if (a === 10) return false;                         // 10.0.0.0/8
-    if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10
-    if (a === 127) return false;                        // 127.0.0.0/8
-    if (a === 169 && b === 254) return false;           // 169.254.0.0/16
-    if (a === 172 && b >= 16 && b <= 31) return false;  // 172.16.0.0/12
-    if (a === 192 && b === 168) return false;           // 192.168.0.0/16
-    if (a === 192 && b === 0 && c === 0) return false;  // 192.0.0.0/24
-    if (a === 192 && b === 0 && c === 2) return false;  // 192.0.2.0/24
-    if (a === 192 && b === 88 && c === 99) return false;// 192.88.99.0/24
-    if (a === 198 && (b === 18 || b === 19)) return false; // 198.18.0.0/15
-    if (a === 198 && b === 51 && c === 100) return false;  // 198.51.100.0/24
-    if (a === 203 && b === 0 && c === 113) return false;   // 203.0.113.0/24
-    if (a >= 224) return false;                         // multicast + reserved
-    if (d === 0 || d === 255) return false;            // network/broadcast (heuristic)
-    return true;
+  function normalizeServerName(name) {
+    return String(name || "").trim();
   }
 
-  function randomPublicIPv4() {
-    for (let tries = 0; tries < 50; tries++) {
-      const n = (Math.floor(Math.random() * 0xffffffff) >>> 0);
-      if (isPublicIPv4Int(n)) return intToIp(n);
-    }
-    // Fallback (very unlikely)
-    return [Math.floor(Math.random() * 223) + 1, Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), Math.floor(Math.random() * 254) + 1].join(".");
+  function minehutServerToTarget(server) {
+    const name = normalizeServerName(server.name);
+    if (!name) return null;
+    // Minehut servers are reachable as <name>.minehut.gg (Java).
+    const host = name.toLowerCase() + ".minehut.gg";
+    return { host, port: 25565, source: "minehut", name: name };
   }
 
-  function generateRandomTargets(count, ports, existingKeys) {
-    const targets = [];
-    const localSeen = new Set();
-    let attempts = 0;
-    const maxAttempts = count * 30;
-
-    while (targets.length < count && attempts < maxAttempts) {
-      attempts++;
-      const host = randomPublicIPv4();
-      for (const port of ports) {
-        const key = host.toLowerCase() + ":" + port;
-        if (existingKeys.has(key) || localSeen.has(key)) continue;
-        localSeen.add(key);
-        targets.push({ host, port });
-        if (targets.length >= count) break;
-      }
+  async function fetchMinehutServers(signal) {
+    const res = await fetch("https://api.minehut.com/servers", {
+      method: "GET",
+      headers: { "Accept": "application/json" },
+      signal,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error("Minehut API HTTP " + res.status);
     }
-    return targets;
+    const data = await res.json();
+    const list = Array.isArray(data.servers) ? data.servers : [];
+    return list;
   }
 
   // ---------- Rendering ----------
@@ -414,6 +391,9 @@
       : '<span>—</span>';
 
     const metaParts = [];
+    if (r.sourceName) {
+      metaParts.push('<span class="meta-item"><span class="meta-label">Quelle:</span><span class="meta-value">' + escapeHtml(r.sourceName) + ' (Minehut)</span></span>');
+    }
     if (hostname && hostname !== r.host) {
       metaParts.push('<span class="meta-item"><span class="meta-label">Host:</span><span class="meta-value">' + escapeHtml(hostname) + '</span></span>');
     }
@@ -590,6 +570,9 @@
   async function runScan() {
     if (scanning) return;
 
+    // Manual scan starts fresh (separate from auto-discovery paging).
+    discoveryOffset = 0;
+
     const rawIp = ipInput.value;
     const rawPorts = portsInput.value;
 
@@ -617,71 +600,126 @@
   }
 
   async function runRandomScan() {
+    // "Server finden": loads real servers from Minehut's public API and verifies them live.
     if (scanning) return;
 
-    const rawPorts = portsInput.value;
-    const portResult = parsePorts(rawPorts);
-    if (portResult.error) {
-      setStatus(portResult.error, "error");
-      portsInput.focus();
+    const concurrency = getConcurrency();
+    abortController = new AbortController();
+    setScanningUI(true);
+    setProgress(0, 1);
+    setStatus("Lade echte Serverliste (Minehut) …", "running");
+
+    let minehutList;
+    let continuing = false;
+    try {
+      // Reuse cache for 60 seconds to avoid refetching on every run.
+      const now = Date.now();
+      if (!discoveryCache || !discoveryCache.fetchedAt || (now - discoveryCache.fetchedAt) > 60000) {
+        minehutList = await fetchMinehutServers(abortController.signal);
+        discoveryCache = { fetchedAt: now, servers: minehutList };
+        discoveryOffset = 0;
+      } else {
+        minehutList = discoveryCache.servers;
+      }
+      continuing = discoveryOffset > 0 && results.length > 0 && results.some((r) => r.source === "minehut");
+    } catch (err) {
+      const aborted = abortController && abortController.signal.aborted;
+      setScanningUI(false);
+      abortController = null;
+      if (aborted) {
+        setStatus("Auto-Suche gestoppt.", "error");
+      } else {
+        setStatus("Konnte Serverliste nicht laden: " + (err && err.message ? err.message : "Fehler") + ". Bitte erneut versuchen.", "error");
+      }
       return;
     }
 
-    const ports = portResult.ports;
-    const concurrency = getConcurrency();
-    const batchSize = Math.max(20, concurrency * 10);
-
-    abortController = new AbortController();
-    results = [];
-    checkedCount = 0;
-    foundCount = 0;
-    totalCount = 0;
-
-    setScanningUI(true);
+    // Reset only when starting a fresh discovery run.
+    if (!continuing) {
+      results = [];
+      checkedCount = 0;
+      foundCount = 0;
+      totalCount = 0;
+    }
     updateStats();
-    setProgress(0, 1);
-    setStatus("Zufallssuche gestartet. Suche öffentliche Minecraft-Server …", "running");
     renderResults();
 
-    const seenKeys = new Set();
-    let nextIndex = 0;
-    let queue = [];
-    let stoppedBecauseErrorBurst = false;
-    let consecutiveErrors = 0;
+    // Build real target list from real server data.
+    const prepared = minehutList
+      .map((s) => {
+        const name = normalizeServerName(s.name);
+        const playerCount = s && s.playerData && typeof s.playerData.playerCount === "number" ? s.playerData.playerCount : 0;
+        const online = !!(s && (s.online || s.connectable || playerCount > 0));
+        return { server: s, name, playerCount, onlineHint: online };
+      })
+      .filter((x) => x.name)
+      .sort((a, b) => {
+        if (b.onlineHint !== a.onlineHint) return b.onlineHint ? 1 : -1;
+        if (b.playerCount !== a.playerCount) return b.playerCount - a.playerCount;
+        return a.name.localeCompare(b.name);
+      });
 
-    function refillQueue() {
-      if (abortController && abortController.signal.aborted) return;
-      const needed = batchSize;
-      const fresh = generateRandomTargets(needed, ports, seenKeys);
-      for (const t of fresh) {
-        const key = t.host.toLowerCase() + ":" + t.port;
-        seenKeys.add(key);
-        queue.push(t);
-      }
-      totalCount = checkedCount + queue.length;
-      updateStats();
-      setProgress(checkedCount, Math.max(totalCount, 1));
+    if (prepared.length === 0) {
+      setScanningUI(false);
+      abortController = null;
+      setStatus("Keine Server in der Quelle gefunden.", "error");
+      return;
     }
 
-    refillQueue();
+    // Take next batch (so repeated clicks discover more real servers).
+    if (discoveryOffset >= prepared.length) discoveryOffset = 0;
+    const batch = prepared.slice(discoveryOffset, discoveryOffset + DISCOVERY_BATCH_SIZE);
+    discoveryOffset += batch.length;
+
+    const targets = [];
+    const seen = new Set();
+    for (const item of batch) {
+      const t = minehutServerToTarget(item.server);
+      if (!t) continue;
+      const key = t.host.toLowerCase() + ":" + t.port;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // Attach real source metadata for display.
+      t.sourceName = item.name;
+      t.sourcePlayerCount = item.playerCount;
+      targets.push(t);
+    }
+
+    if (targets.length === 0) {
+      setScanningUI(false);
+      abortController = null;
+      setStatus("Keine prüfbaren Serveradressen gefunden.", "error");
+      return;
+    }
+
+    const baseChecked = checkedCount;
+    const baseFound = foundCount;
+    const baseIndex = results.length;
+    totalCount = baseChecked + targets.length;
+    updateStats();
+    setProgress(baseChecked, totalCount);
+    setStatus("Prüfe " + targets.length + " echte Server aus der Minehut-Liste (live über mcsrvstat.us) …", "running");
+    renderResults();
+
+    let nextIndex = 0;
+    let consecutiveErrors = 0;
+    let stoppedBecauseErrorBurst = false;
 
     async function worker() {
       while (true) {
         if (!abortController || abortController.signal.aborted) return;
-        if (queue.length === 0) refillQueue();
-        const target = queue.shift();
-        if (!target) return;
-
         const i = nextIndex++;
-        totalCount = Math.max(totalCount, checkedCount + queue.length + 1);
-        setStatus("Zufallssuche: prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " geprüft, " + foundCount + " gefunden) …", "running");
+        if (i >= targets.length) return;
+
+        const target = targets[i];
+        setStatus("Prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + "/" + totalCount + ") …", "running");
 
         const res = await fetchServerStatus(target.host, target.port, abortController.signal);
         if (res.aborted) return;
 
         const online = !!(res.ok && res.data && res.data.online);
         const entry = {
-          index: i,
+          index: baseIndex + i,
           host: target.host,
           port: target.port,
           online: online,
@@ -689,6 +727,8 @@
           error: res.ok ? null : (res.error || "Unbekannter Fehler"),
           latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
           ts: new Date().toISOString(),
+          source: target.source || null,
+          sourceName: target.sourceName || null,
         };
 
         results.push(entry);
@@ -702,17 +742,11 @@
           consecutiveErrors += 1;
         }
 
-        // Keep the queue topped up so it runs continuously.
-        if (queue.length < concurrency * 2) refillQueue();
-
         updateStats();
-        // In random mode total grows continuously; show a cycling progress indicator.
-        const cycleSize = 50;
-        setProgress((checkedCount % cycleSize), cycleSize);
+        setProgress(checkedCount, totalCount);
         renderResults();
 
-        // Safety valve: if API is unreachable/rate-limiting hard, stop to avoid useless spam.
-        if (consecutiveErrors >= 40) {
+        if (consecutiveErrors >= 25) {
           stoppedBecauseErrorBurst = true;
           if (abortController) abortController.abort(new Error("error-burst"));
           return;
@@ -720,8 +754,9 @@
       }
     }
 
+    const workerCount = Math.min(concurrency, targets.length);
     const workers = [];
-    for (let w = 0; w < concurrency; w++) workers.push(worker());
+    for (let w = 0; w < workerCount; w++) workers.push(worker());
 
     try {
       await Promise.all(workers);
@@ -733,17 +768,19 @@
     setScanningUI(false);
     abortController = null;
 
-    totalCount = checkedCount;
     updateStats();
-    setProgress(checkedCount, Math.max(checkedCount, 1));
+    setProgress(checkedCount, Math.max(totalCount, 1));
     renderResults();
 
+    const remaining = Math.max(0, prepared.length - discoveryOffset);
+    const suffix = remaining > 0 ? " Noch " + remaining + " weitere echte Server in der Liste." : " Ende der Liste erreicht.";
+
     if (stoppedBecauseErrorBurst) {
-      setStatus("Zufallssuche gestoppt: zu viele Fehler hintereinander (API nicht erreichbar oder Rate-Limit). " + checkedCount + " geprüft, " + foundCount + " gefunden.", "error");
+      setStatus("Auto-Suche gestoppt: zu viele API-Fehler. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
     } else if (wasAborted) {
-      setStatus("Zufallssuche gestoppt. " + checkedCount + " geprüft, " + foundCount + " gefunden.", "error");
+      setStatus("Auto-Suche gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
     } else {
-      setStatus("Zufallssuche beendet. " + checkedCount + " geprüft, " + foundCount + " gefunden.", "done");
+      setStatus("Fertig. " + checkedCount + " echte Server geprüft, " + foundCount + " davon sind online (Minecraft bestätigt)." + suffix, "done");
     }
   }
 
@@ -776,6 +813,8 @@
           motd: r.online ? normalizeMotd(r.data) : null,
           hostname: r.data && r.data.hostname ? r.data.hostname : null,
           ip: r.data && r.data.ip ? r.data.ip : null,
+          source: r.source || null,
+          sourceName: r.sourceName || null,
           error: r.error || null,
           checkedAt: r.ts,
         })),
@@ -813,6 +852,6 @@
   // Initial render
   updateStats();
   setProgress(0, 0);
-  setStatus("Bereit. Gib eine IP/einen Bereich ein oder starte die Zufallssuche.", "");
+  setStatus("Bereit. Gib eine IP/einen Bereich ein oder nutze „Server finden“ für echte öffentliche Server.", "");
   renderResults();
 })();

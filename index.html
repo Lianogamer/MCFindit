@@ -36,9 +36,9 @@
 
         <div class="form-grid">
           <label class="field field-wide">
-            <span class="label">IP / Hostname / Bereich <span class="label-optional">(optional für Zufallssuche)</span></span>
+            <span class="label">IP / Hostname / Bereich <span class="label-optional">(optional für Auto-Suche)</span></span>
             <input id="ipInput" type="text" placeholder="z. B. play.hypixel.net  oder  192.168.1.1-192.168.1.50" autocomplete="off" spellcheck="false">
-            <span class="hint">Einzelne Adresse, Domain oder IPv4-Bereich. Leer lassen und „Zufallssuche“ nutzen, um zufällige öffentliche IPs zu prüfen.</span>
+            <span class="hint">Einzelne Adresse, Domain oder IPv4-Bereich. Oder leer lassen und „Server finden“ nutzen, um echte öffentliche Server automatisch zu laden.</span>
           </label>
 
           <label class="field">
@@ -70,7 +70,7 @@
               <path d="M15 15 21 21"></path>
               <path d="M4 4l5 5"></path>
             </svg>
-            Zufallssuche
+            Server finden
           </button>
           <button id="stopBtn" class="btn btn-ghost" type="button" disabled>Stoppen</button>
           <p class="api-note">
@@ -78,7 +78,7 @@
               <circle cx="12" cy="12" r="9"></circle>
               <path d="M12 7v5l3 3"></path>
             </svg>
-            Status wird über die öffentliche <a href="https://api.mcsrvstat.us/" target="_blank" rel="noopener noreferrer">mcsrvstat.us</a>-API geprüft (Browser können keine rohen TCP-Pings senden).
+            Echtzeit-Status über <a href="https://api.mcsrvstat.us/" target="_blank" rel="noopener noreferrer">mcsrvstat.us</a>. Auto-Suche nutzt echte Serverdaten aus der <a href="https://api.minehut.com/servers" target="_blank" rel="noopener noreferrer">Minehut</a>-Liste.
           </p>
         </div>
       </section>
@@ -89,7 +89,7 @@
             <span class="status-indicator" id="statusIndicator"></span>
             <div>
               <h2 id="status-heading" class="status-title">Status</h2>
-              <p id="statusText" class="status-text">Bereit. Gib eine IP oder einen Bereich ein.</p>
+              <p id="statusText" class="status-text">Bereit. Gib eine IP/einen Bereich ein oder nutze „Server finden“.</p>
             </div>
           </div>
           <div class="stats">
