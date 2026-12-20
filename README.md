@@ -1,36 +1,37 @@
 # MCFindit
 
-Kleiner Minecraft-Server-Scanner als statische Webseite (GitHub Pages).
+A small static Minecraft server scanner for GitHub Pages.
 
-## Funktionen
+## Features
 
-- **IP/Hostname-Scan:** Einzelne Adresse prüfen (z. B. `play.hypixel.net`)
-- **Bereichs-Scan:** IPv4-Bereiche scannen (z. B. `192.168.1.1-192.168.1.50` oder `192.168.1.1-50`)
-- **Port-Scan:** Mehrere Ports oder Port-Bereiche (z. B. `25565, 25566-25570`)
-- **Server finden (Auto-Suche):** Lädt echte Server aus der öffentlichen Minehut-Serverliste und prüft sie live
-- **Internet-Scan:** Probiert laufend öffentliche IPv4-Adressen durch (bis Stop) und prüft jede echt per API
-- **Echte Prüfung:** Jeder Server wird live über die mcsrvstat.us-API geprüft (online/offline, MOTD, Version, Spieler, Icon)
-- **Java/Bedrock:** Umschaltbarer Prüfmodus
-- **Export:** Ergebnisse als JSON herunterladen
+- **Manual scan:** Check a single IP/hostname or an IPv4 range (e.g. `play.hypixel.net`, `192.168.1.1-192.168.1.50`, `192.168.1.1-50`)
+- **Port scan:** Multiple ports or port ranges (e.g. `25565, 25566-25570`)
+- **Find Servers:** Loads real servers from the public Minehut server list and verifies them live
+- **Name filter:** Type a name like `lifesteal` and use **Find Servers** to filter real Minehut servers
+- **Internet Scan:** Continuously tries public IPv4 addresses and checks each one for a real Minecraft server (runs until Stop)
+- **MOTD-focused results:** Shows server MOTD, version, players, icon, host/IP, and latency
+- **Real verification:** Every result is checked live via the mcsrvstat.us API (marked online only when confirmed as a Minecraft server)
+- **Java/Bedrock:** Switchable platform mode
+- **Export:** Download results as JSON
 
-## Nutzung
+## Usage
 
-1. `index.html` im Browser öffnen **oder** das Repo per GitHub Pages veröffentlichen.
-2. Modus wählen:
-   - **Scan starten**: IP/Domain/Bereich manuell prüfen
-   - **Server finden**: echte Minehut-Server laden/filtern und live prüfen
-   - **Internet-Scan**: läuft weiter und probiert öffentliche IPs durch (Stop zum Beenden)
-3. Treffer erscheinen live in der Liste; bei Bedarf als JSON exportieren.
+1. Open `index.html` locally, or publish the repo with GitHub Pages.
+2. Choose a mode:
+   - **Start Scan**: manually check an IP/domain/range
+   - **Find Servers**: load/filter real Minehut servers and verify them live
+   - **Internet Scan**: keep scanning public IPs until you press Stop
+3. Results appear live in the list; export as JSON if needed.
 
 ## GitHub Pages
 
-1. Repository auf GitHub pushen.
-2. In den Repository-Einstellungen unter **Pages** den Branch (z. B. `main`) und den Ordner `/ (root)` auswählen.
-3. Die Seite ist danach über die GitHub-Pages-URL erreichbar.
+1. Push this folder to a GitHub repository.
+2. In repository settings, enable **Pages** for the `main`/`master` branch (root).
+3. Open the published GitHub Pages URL.
 
-## Hinweis
+## Notes
 
-- **Keine Fake-Daten:** Ergebnisse kommen aus echten API-Antworten (Minehut-Liste + mcsrvstat.us-Statusprüfung).
-- **Echte Minecraft-Prüfung:** Nur wenn die Status-API einen Server als online/Minecraft bestätigt, wird er als gefunden markiert.
-- **Internet-Scan:** Probiert echte öffentliche IPs laufend durch, aber die Trefferquote im ganzen Internet ist naturgemäß niedrig und API-Limits können bremsen.
-- Browser können keine rohen TCP-Verbindungen aufbauen, deshalb läuft die Prüfung über öffentliche APIs. Für manuelle Bereiche gilt ein Limit von 1024 Zielen pro Scan.
+- **No fake data:** results come from real API responses (Minehut list + mcsrvstat.us status checks).
+- **Real Minecraft check:** a server is marked online only when the status API confirms it.
+- **Internet Scan:** real continuous checks, but hit rate across the whole internet is naturally low and API limits may slow it down.
+- Browsers cannot open raw TCP Minecraft connections, so checks are done through public APIs.

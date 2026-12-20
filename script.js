@@ -184,7 +184,7 @@
           return { targets, error: null };
         }
 
-        return { targets: [], error: "IP-Bereich konnte nicht gelesen werden: " + input };
+        return { targets: [], error: "Could not parse IP range: " + input };
       }
       // Otherwise it's probably a hostname with a hyphen (e.g. my-server.example.com) — fall through.
     }
@@ -225,7 +225,7 @@
   function parseTargets(raw, ports) {
     const input = raw.trim();
     if (!input) {
-      return { targets: [], error: "Bitte eine IP, einen Hostnamen oder einen Bereich eingeben." };
+      return { targets: [], error: "Please enter an IP, hostname, or range." };
     }
 
     // Split by newlines, commas, semicolons (but not inside the obvious range syntax)
@@ -254,7 +254,7 @@
       return { targets: [], error: "Keine gültigen Ziele gefunden." };
     }
     if (targets.length > MAX_TARGETS) {
-      return { targets: [], error: "Zu viele Ziele (" + targets.length + "). Maximal " + MAX_TARGETS + " pro Scan." };
+      return { targets: [], error: "Too many targets (" + targets.length + "). Max " + MAX_TARGETS + " per scan." };
     }
     return { targets, error: null };
   }
@@ -378,10 +378,10 @@
               '<rect x="14" y="14" width="7" height="7" rx="1"></rect>' +
             '</svg>' +
           '</div>' +
-          '<p class="empty-title">' + (hasAny ? "Keine online Server in dieser Ansicht" : "Noch keine Ergebnisse") + '</p>' +
+          '<p class="empty-title">' + (hasAny ? "No online servers in this view" : "No results yet") + '</p>' +
           '<p class="empty-text">' + (hasAny
             ? "Aktiviere \"Auch Offline anzeigen\", um alle geprüften Adressen zu sehen."
-            : "Starte einen Scan, um Minecraft-Server zu finden.") + '</p>' +
+            : "Start a scan to find Minecraft servers and their MOTDs.") + '</p>' +
         '</div>';
       return;
     }
@@ -414,7 +414,7 @@
 
     const motdHTML = motd
       ? '<p class="server-motd">' + escapeHtml(motd) + '</p>'
-      : '<p class="server-motd muted">' + (r.online ? "Keine MOTD verfügbar." : (r.error ? escapeHtml(r.error) : "Offline oder keine Minecraft-Antwort.")) + '</p>';
+      : '<p class="server-motd muted">' + (r.online ? "Keine MOTD verfügbar." : (r.error ? escapeHtml(r.error) : "Offline or no Minecraft response.")) + '</p>';
 
     const playerValue = (players.online !== null && players.max !== null)
       ? escapeHtml(String(players.online)) + ' <span>/ ' + escapeHtml(String(players.max)) + '</span>'
@@ -502,11 +502,11 @@
     } catch (err) {
       const latencyMs = Math.round(performance.now() - started);
       if (signal && signal.aborted) {
-        return { ok: false, aborted: true, error: "Abgebrochen", latencyMs };
+        return { ok: false, aborted: true, error: "Cancelled", latencyMs };
       }
       const msg = err && err.name === "AbortError"
         ? "Zeitüberschreitung"
-        : (err && err.message ? err.message : "Anfrage fehlgeschlagen");
+        : (err && err.message ? err.message : "Request failed");
       return { ok: false, error: msg, latencyMs };
     } finally {
       clearTimeout(timer);
@@ -569,7 +569,7 @@
           port: target.port,
           online: online,
           data: res.ok ? res.data : null,
-          error: res.ok ? null : (res.error || "Unbekannter Fehler"),
+          error: res.ok ? null : (res.error || "Unknown error"),
           latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
           ts: new Date().toISOString(),
         };
@@ -636,7 +636,7 @@
 
     const targets = targetResult.targets;
     if (targets.length === 0) {
-      setStatus("Keine Ziele zum Scannen.", "error");
+      setStatus("No targets to scan.", "error");
       return;
     }
 
@@ -680,9 +680,9 @@
       setScanningUI(false);
       abortController = null;
       if (aborted) {
-        setStatus("Auto-Suche gestoppt.", "error");
+        setStatus("Discovery stopped.", "error");
       } else {
-        setStatus("Konnte Serverliste nicht laden: " + (err && err.message ? err.message : "Fehler") + ". Bitte erneut versuchen.", "error");
+        setStatus("Could not load server list: " + (err && err.message ? err.message : "Error") + ". Please try again.", "error");
       }
       return;
     }
@@ -726,7 +726,7 @@
     if (prepared.length === 0) {
       setScanningUI(false);
       abortController = null;
-      setStatus("Keine Server in der Quelle gefunden.", "error");
+      setStatus("No servers found in source.", "error");
       return;
     }
 
@@ -793,7 +793,7 @@
           port: target.port,
           online: online,
           data: res.ok ? res.data : null,
-          error: res.ok ? null : (res.error || "Unbekannter Fehler"),
+          error: res.ok ? null : (res.error || "Unknown error"),
           latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
           ts: new Date().toISOString(),
           source: target.source || null,
@@ -843,8 +843,8 @@
 
     const remaining = Math.max(0, prepared.length - (isNameFilter ? batch.length : discoveryOffset));
     const suffix = isNameFilter
-      ? (" Filter: \"" + ipInput.value.trim() + "\" (" + prepared.length + " Treffer in der Quelle).")
-      : (remaining > 0 ? " Noch " + remaining + " weitere echte Server in der Liste." : " Ende der Liste erreicht.");
+      ? (" Filter: \"" + ipInput.value.trim() + "\" (" + prepared.length + " matches in source).")
+      : (remaining > 0 ? " " + remaining + " more real servers available in the list." : " End of list reached.");
 
     if (stoppedBecauseErrorBurst) {
       setStatus("Auto-Suche gestoppt: zu viele API-Fehler. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
@@ -917,7 +917,7 @@
           port: target.port,
           online: online,
           data: res.ok ? res.data : null,
-          error: res.ok ? null : (res.error || "Unbekannter Fehler"),
+          error: res.ok ? null : (res.error || "Unknown error"),
           latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
           ts: new Date().toISOString(),
           source: "internet-scan",
@@ -1080,7 +1080,7 @@
     try {
       await navigator.clipboard.writeText(value);
       const old = btn.textContent;
-      btn.textContent = "Kopiert!";
+      btn.textContent = "Copied!";
       setTimeout(() => { btn.textContent = old; }, 1200);
     } catch (_) {
       // fallback
@@ -1090,7 +1090,7 @@
       ta.style.opacity = "0";
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand("copy"); btn.textContent = "Kopiert!"; setTimeout(() => { btn.textContent = "Adresse kopieren"; }, 1200); } catch (_) {}
+      try { document.execCommand("copy"); btn.textContent = "Copied!"; setTimeout(() => { btn.textContent = "Copy address"; }, 1200); } catch (_) {}
       document.body.removeChild(ta);
     }
   });
