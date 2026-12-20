@@ -644,12 +644,10 @@
   }
 
   async function runRandomScan() {
-    // "Server finden": loads real servers from Minehut's public API and verifies them live.
+    // "Find Servers": loads real servers from Minehut, then continues with internet scanning.
     if (scanning) return;
 
-    const concurrency = getConcurrency();
     const searchTermRaw = ipInput.value.trim().toLowerCase();
-    // Name filter for Minehut discovery: plain words/names (no dots/colons/IP ranges).
     const isNameFilter = !!searchTermRaw && !searchTermRaw.includes(".") && !searchTermRaw.includes(":") && !/\d{1,3}\s*-\s*\d{1,3}/.test(searchTermRaw);
 
     // If input is a concrete address/range, use normal scan.
@@ -657,15 +655,17 @@
       return runScan();
     }
 
+    const concurrency = getConcurrency();
+    const portResult = parsePorts(portsInput.value);
+    const ports = portResult.error ? [getPlatform() === "bedrock" ? 19132 : 25565] : portResult.ports;
+
     abortController = new AbortController();
     setScanningUI(true);
     setProgress(0, 1);
-    setStatus("Lade echte Serverliste (Minehut) …", "running");
+    setStatus("Loading real server list (Minehut) ?", "running");
 
-    let minehutList;
-    let continuing = false;
+    let minehutList = [];
     try {
-      // Reuse cache for 60 seconds to avoid refetching on every run.
       const now = Date.now();
       if (!discoveryCache || !discoveryCache.fetchedAt || (now - discoveryCache.fetchedAt) > 60000) {
         minehutList = await fetchMinehutServers(abortController.signal);
@@ -674,31 +674,29 @@
       } else {
         minehutList = discoveryCache.servers;
       }
-      continuing = !isNameFilter && discoveryOffset > 0 && results.length > 0 && results.some((r) => r.source === "minehut");
     } catch (err) {
-      const aborted = abortController && abortController.signal.aborted;
-      setScanningUI(false);
-      abortController = null;
-      if (aborted) {
-        setStatus("Discovery stopped.", "error");
+      // If Minehut fails but no filter was requested, fall back to internet scan.
+      if (!isNameFilter) {
+        minehutList = [];
       } else {
-        setStatus("Could not load server list: " + (err && err.message ? err.message : "Error") + ". Please try again.", "error");
+        const aborted = abortController && abortController.signal.aborted;
+        setScanningUI(false);
+        abortController = null;
+        if (aborted) setStatus("Discovery stopped.", "error");
+        else setStatus("Could not load server list: " + (err && err.message ? err.message : "Error") + ". Please try again.", "error");
+        return;
       }
-      return;
     }
 
-    // Reset only when starting a fresh discovery run.
-    if (!continuing) {
-      results = [];
-      checkedCount = 0;
-      foundCount = 0;
-      totalCount = 0;
-    }
+    // Reset for a fresh run (no manual paging stop at 60).
+    results = [];
+    checkedCount = 0;
+    foundCount = 0;
+    totalCount = 0;
+    discoveryOffset = 0;
     updateStats();
     renderResults();
 
-    // Build real target list from real server data.
-    const searchTerm = ipInput.value.trim().toLowerCase();
     const prepared = minehutList
       .map((s) => {
         const name = normalizeServerName(s.name);
@@ -711,11 +709,9 @@
       })
       .filter((x) => x.name)
       .filter((x) => {
-        if (!searchTerm) return true;
-        // If input looks like an IP/range/host:port, don't use it as name filter (manual scan is for that).
-        const looksLikeAddress = /[\d.:]/.test(searchTerm) || searchTerm.includes("-");
-        if (looksLikeAddress) return true;
-        return x.haystack.includes(searchTerm);
+        if (!searchTermRaw) return true;
+        if (!isNameFilter) return true;
+        return x.haystack.includes(searchTermRaw);
       })
       .sort((a, b) => {
         if (b.onlineHint !== a.onlineHint) return b.onlineHint ? 1 : -1;
@@ -723,135 +719,143 @@
         return a.name.localeCompare(b.name);
       });
 
-    if (prepared.length === 0) {
-      setScanningUI(false);
-      abortController = null;
-      setStatus("No servers found in source.", "error");
-      return;
-    }
-
-    // Take next batch (so repeated clicks discover more real servers).
-    if (isNameFilter) {
-      discoveryOffset = 0;
-    }
-    if (discoveryOffset >= prepared.length) discoveryOffset = 0;
-    const batch = prepared.slice(discoveryOffset, discoveryOffset + DISCOVERY_BATCH_SIZE);
-    if (!isNameFilter) {
-      discoveryOffset += batch.length;
-    }
-
-    const targets = [];
-    const seen = new Set();
-    for (const item of batch) {
-      const t = minehutServerToTarget(item.server);
-      if (!t) continue;
-      const key = t.host.toLowerCase() + ":" + t.port;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      // Attach real source metadata for display.
-      t.sourceName = item.name;
-      t.sourcePlayerCount = item.playerCount;
-      targets.push(t);
-    }
-
-    if (targets.length === 0) {
-      setScanningUI(false);
-      abortController = null;
-      setStatus("Keine prüfbaren Serveradressen gefunden.", "error");
-      return;
-    }
-
-    const baseChecked = checkedCount;
-    const baseFound = foundCount;
-    const baseIndex = results.length;
-    totalCount = baseChecked + targets.length;
-    updateStats();
-    setProgress(baseChecked, totalCount);
-    setStatus("Prüfe " + targets.length + " echte Server aus der Minehut-Liste (live über mcsrvstat.us) …", "running");
-    renderResults();
-
+    const seenKeys = new Set();
     let nextIndex = 0;
     let consecutiveErrors = 0;
     let stoppedBecauseErrorBurst = false;
 
-    async function worker() {
-      while (true) {
-        if (!abortController || abortController.signal.aborted) return;
-        const i = nextIndex++;
-        if (i >= targets.length) return;
-
-        const target = targets[i];
-        setStatus("Prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + "/" + totalCount + ") …", "running");
-
-        const res = await fetchServerStatus(target.host, target.port, abortController.signal);
-        if (res.aborted) return;
-
-        const online = !!(res.ok && res.data && res.data.online);
-        const entry = {
-          index: baseIndex + i,
-          host: target.host,
-          port: target.port,
-          online: online,
-          data: res.ok ? res.data : null,
-          error: res.ok ? null : (res.error || "Unknown error"),
-          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
-          ts: new Date().toISOString(),
-          source: target.source || null,
-          sourceName: target.sourceName || null,
-        };
-
-        results.push(entry);
-        checkedCount += 1;
-        if (online) {
-          foundCount += 1;
-          consecutiveErrors = 0;
-        } else if (res.ok) {
-          consecutiveErrors = 0;
-        } else {
-          consecutiveErrors += 1;
+    async function scanTargetsBatch(targets, label) {
+      let cursor = 0;
+      async function worker() {
+        while (true) {
+          if (!abortController || abortController.signal.aborted) return;
+          const i = cursor++;
+          if (i >= targets.length) return;
+          const target = targets[i];
+          totalCount = Math.max(totalCount, checkedCount + (targets.length - i));
+          setStatus(label + ": checking " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " checked, " + foundCount + " found) ?", "running");
+          const res = await fetchServerStatus(target.host, target.port, abortController.signal);
+          if (res.aborted) return;
+          const online = !!(res.ok && res.data && res.data.online);
+          const entry = {
+            index: nextIndex++,
+            host: target.host,
+            port: target.port,
+            online,
+            data: res.ok ? res.data : null,
+            error: res.ok ? null : (res.error || "Unknown error"),
+            latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+            ts: new Date().toISOString(),
+            source: target.source || null,
+            sourceName: target.sourceName || null,
+          };
+          results.push(entry);
+          checkedCount += 1;
+          if (online) { foundCount += 1; consecutiveErrors = 0; }
+          else if (res.ok) { consecutiveErrors = 0; }
+          else { consecutiveErrors += 1; }
+          updateStats();
+          setProgress((checkedCount % 100), 100);
+          renderResults();
+          if (consecutiveErrors >= 60) {
+            stoppedBecauseErrorBurst = true;
+            if (abortController) abortController.abort(new Error("error-burst"));
+            return;
+          }
         }
+      }
+      const workers = [];
+      for (let w = 0; w < Math.min(concurrency, Math.max(1, targets.length)); w++) workers.push(worker());
+      await Promise.all(workers);
+    }
 
-        updateStats();
-        setProgress(checkedCount, totalCount);
-        renderResults();
-
-        if (consecutiveErrors >= 25) {
-          stoppedBecauseErrorBurst = true;
-          if (abortController) abortController.abort(new Error("error-burst"));
-          return;
+    // 1) Real Minehut servers (all matching, in batches) - no 60-item stop.
+    if (prepared.length > 0) {
+      for (let offset = 0; offset < prepared.length; offset += DISCOVERY_BATCH_SIZE) {
+        if (!abortController || abortController.signal.aborted) break;
+        const batch = prepared.slice(offset, offset + DISCOVERY_BATCH_SIZE);
+        const targets = [];
+        for (const item of batch) {
+          const t = minehutServerToTarget(item.server);
+          if (!t) continue;
+          const key = t.host.toLowerCase() + ":" + t.port;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          t.sourceName = item.name;
+          targets.push(t);
+        }
+        if (targets.length > 0) {
+          await scanTargetsBatch(targets, "Minehut servers");
         }
       }
     }
 
-    const workerCount = Math.min(concurrency, targets.length);
-    const workers = [];
-    for (let w = 0; w < workerCount; w++) workers.push(worker());
-
-    try {
-      await Promise.all(workers);
-    } catch (_) {
-      // ignore
+    // 2) If no name filter, continue forever with non-Minehut internet IP scanning.
+    if (!isNameFilter && !stoppedBecauseErrorBurst && abortController && !abortController.signal.aborted) {
+      async function internetWorker() {
+        while (true) {
+          if (!abortController || abortController.signal.aborted) return;
+          const host = randomPublicIPv4();
+          const port = ports[Math.floor(Math.random() * ports.length)];
+          const key = host.toLowerCase() + ":" + port;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          if (seenKeys.size > 200000) seenKeys.clear();
+          totalCount = checkedCount + 1;
+          setStatus("Internet scan (non-Minehut): checking " + formatAddress(host, port) + " (" + (checkedCount + 1) + " checked, " + foundCount + " found) ?", "running");
+          const res = await fetchServerStatus(host, port, abortController.signal);
+          if (res.aborted) return;
+          const online = !!(res.ok && res.data && res.data.online);
+          const entry = {
+            index: nextIndex++,
+            host, port, online,
+            data: res.ok ? res.data : null,
+            error: res.ok ? null : (res.error || "Unknown error"),
+            latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+            ts: new Date().toISOString(),
+            source: "internet-scan",
+          };
+          results.push(entry);
+          if (!online) {
+            // keep memory bounded
+            let offlineKept = 0;
+            for (let r = results.length - 1; r >= 0; r--) {
+              if (!results[r].online) { offlineKept++; if (offlineKept > 500) results.splice(r, 1); }
+            }
+          }
+          checkedCount += 1;
+          if (online) { foundCount += 1; consecutiveErrors = 0; }
+          else if (res.ok) { consecutiveErrors = 0; }
+          else { consecutiveErrors += 1; }
+          updateStats();
+          setProgress((checkedCount % 100), 100);
+          renderResults();
+          if (consecutiveErrors >= 80) {
+            stoppedBecauseErrorBurst = true;
+            if (abortController) abortController.abort(new Error("error-burst"));
+            return;
+          }
+        }
+      }
+      const workers = [];
+      for (let w = 0; w < concurrency; w++) workers.push(internetWorker());
+      try { await Promise.all(workers); } catch (_) {}
     }
 
     const wasAborted = abortController ? abortController.signal.aborted : true;
     setScanningUI(false);
     abortController = null;
-
+    totalCount = checkedCount;
     updateStats();
-    setProgress(checkedCount, Math.max(totalCount, 1));
+    setProgress(1, 1);
     renderResults();
 
-    const remaining = Math.max(0, prepared.length - (isNameFilter ? batch.length : discoveryOffset));
-    const suffix = isNameFilter
-      ? (" Filter: \"" + ipInput.value.trim() + "\" (" + prepared.length + " matches in source).")
-      : (remaining > 0 ? " " + remaining + " more real servers available in the list." : " End of list reached.");
-
     if (stoppedBecauseErrorBurst) {
-      setStatus("Auto-Suche gestoppt: zu viele API-Fehler. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
+      setStatus("Scan stopped: too many API errors in a row. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found.", "error");
     } else if (wasAborted) {
-      setStatus("Auto-Suche gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
+      setStatus("Scan stopped. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found.", "error");
     } else {
-      setStatus("Fertig. " + checkedCount + " echte Server geprüft, " + foundCount + " davon sind online (Minecraft bestätigt)." + suffix, "done");
+      setStatus("Done. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found.", foundCount > 0 ? "done" : "done");
     }
   }
 
