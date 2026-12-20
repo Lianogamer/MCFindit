@@ -9,6 +9,7 @@
   // ---------- DOM ----------
   const ipInput = document.getElementById("ipInput");
   const portsInput = document.getElementById("portsInput");
+  const platformInput = document.getElementById("platformInput");
   const concurrencyInput = document.getElementById("concurrencyInput");
   const scanBtn = document.getElementById("scanBtn");
   const randomBtn = document.getElementById("randomBtn");
@@ -422,15 +423,28 @@
           '<div class="player-count">' + playerValue + '</div>' +
           '<div class="player-label">Spieler</div>' +
           latencyHTML +
+          '<button class="btn btn-ghost btn-small copy-btn" type="button" data-copy="' + escapeHtml(addr) + '">Adresse kopieren</button>' +
         '</div>' +
       '</article>'
     );
   }
 
   // ---------- Scanning ----------
+  function getPlatform() {
+    const v = platformInput ? String(platformInput.value || "java").toLowerCase() : "java";
+    return v === "bedrock" ? "bedrock" : "java";
+  }
+
+  function getStatusApiBase(platform) {
+    return platform === "bedrock"
+      ? "https://api.mcsrvstat.us/bedrock/3/"
+      : "https://api.mcsrvstat.us/3/";
+  }
+
   async function fetchServerStatus(host, port, signal) {
     const address = host + ":" + port;
-    const url = "https://api.mcsrvstat.us/3/" + encodeURIComponent(address);
+    const platform = getPlatform();
+    const url = getStatusApiBase(platform) + encodeURIComponent(address);
     const started = performance.now();
 
     const timeout = new AbortController();
@@ -604,6 +618,15 @@
     if (scanning) return;
 
     const concurrency = getConcurrency();
+    const searchTermRaw = ipInput.value.trim().toLowerCase();
+    // Name filter for Minehut discovery: plain words/names (no dots/colons/IP ranges).
+    const isNameFilter = !!searchTermRaw && !searchTermRaw.includes(".") && !searchTermRaw.includes(":") && !/\d{1,3}\s*-\s*\d{1,3}/.test(searchTermRaw);
+
+    // If input is a concrete address/range, use normal scan.
+    if (searchTermRaw && !isNameFilter) {
+      return runScan();
+    }
+
     abortController = new AbortController();
     setScanningUI(true);
     setProgress(0, 1);
@@ -621,7 +644,7 @@
       } else {
         minehutList = discoveryCache.servers;
       }
-      continuing = discoveryOffset > 0 && results.length > 0 && results.some((r) => r.source === "minehut");
+      continuing = !isNameFilter && discoveryOffset > 0 && results.length > 0 && results.some((r) => r.source === "minehut");
     } catch (err) {
       const aborted = abortController && abortController.signal.aborted;
       setScanningUI(false);
@@ -645,14 +668,25 @@
     renderResults();
 
     // Build real target list from real server data.
+    const searchTerm = ipInput.value.trim().toLowerCase();
     const prepared = minehutList
       .map((s) => {
         const name = normalizeServerName(s.name);
         const playerCount = s && s.playerData && typeof s.playerData.playerCount === "number" ? s.playerData.playerCount : 0;
         const online = !!(s && (s.online || s.connectable || playerCount > 0));
-        return { server: s, name, playerCount, onlineHint: online };
+        const category = String((s && (s.category || "")) || "").toLowerCase();
+        const tags = Array.isArray(s && s.tags) ? s.tags.join(" ").toLowerCase() : "";
+        const haystack = (name + " " + category + " " + tags).toLowerCase();
+        return { server: s, name, playerCount, onlineHint: online, haystack };
       })
       .filter((x) => x.name)
+      .filter((x) => {
+        if (!searchTerm) return true;
+        // If input looks like an IP/range/host:port, don't use it as name filter (manual scan is for that).
+        const looksLikeAddress = /[\d.:]/.test(searchTerm) || searchTerm.includes("-");
+        if (looksLikeAddress) return true;
+        return x.haystack.includes(searchTerm);
+      })
       .sort((a, b) => {
         if (b.onlineHint !== a.onlineHint) return b.onlineHint ? 1 : -1;
         if (b.playerCount !== a.playerCount) return b.playerCount - a.playerCount;
@@ -667,9 +701,14 @@
     }
 
     // Take next batch (so repeated clicks discover more real servers).
+    if (isNameFilter) {
+      discoveryOffset = 0;
+    }
     if (discoveryOffset >= prepared.length) discoveryOffset = 0;
     const batch = prepared.slice(discoveryOffset, discoveryOffset + DISCOVERY_BATCH_SIZE);
-    discoveryOffset += batch.length;
+    if (!isNameFilter) {
+      discoveryOffset += batch.length;
+    }
 
     const targets = [];
     const seen = new Set();
@@ -772,8 +811,10 @@
     setProgress(checkedCount, Math.max(totalCount, 1));
     renderResults();
 
-    const remaining = Math.max(0, prepared.length - discoveryOffset);
-    const suffix = remaining > 0 ? " Noch " + remaining + " weitere echte Server in der Liste." : " Ende der Liste erreicht.";
+    const remaining = Math.max(0, prepared.length - (isNameFilter ? batch.length : discoveryOffset));
+    const suffix = isNameFilter
+      ? (" Filter: \"" + ipInput.value.trim() + "\" (" + prepared.length + " Treffer in der Quelle).")
+      : (remaining > 0 ? " Noch " + remaining + " weitere echte Server in der Liste." : " Ende der Liste erreicht.");
 
     if (stoppedBecauseErrorBurst) {
       setStatus("Auto-Suche gestoppt: zu viele API-Fehler. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server online gefunden." + suffix, "error");
@@ -797,6 +838,7 @@
     const payload = {
       exportedAt: new Date().toISOString(),
       tool: "MCFindit",
+      platform: getPlatform(),
       totalChecked: checkedCount,
       totalFound: foundCount,
       results: results
@@ -832,12 +874,80 @@
     URL.revokeObjectURL(url);
   }
 
+  function saveSettings() {
+    try {
+      const data = {
+        ports: portsInput.value,
+        concurrency: concurrencyInput.value,
+        platform: getPlatform(),
+        showOffline: !!showOfflineEl.checked,
+      };
+      localStorage.setItem("mcfindit.settings", JSON.stringify(data));
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem("mcfindit.settings");
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (data && typeof data === "object") {
+        if (typeof data.ports === "string") portsInput.value = data.ports;
+        if (typeof data.concurrency === "string" || typeof data.concurrency === "number") concurrencyInput.value = String(data.concurrency);
+        if (data.platform === "bedrock" || data.platform === "java") platformInput.value = data.platform;
+        if (typeof data.showOffline === "boolean") showOfflineEl.checked = data.showOffline;
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
   // ---------- Events ----------
   scanBtn.addEventListener("click", runScan);
   randomBtn.addEventListener("click", runRandomScan);
   stopBtn.addEventListener("click", stopScan);
   exportBtn.addEventListener("click", exportResults);
-  showOfflineEl.addEventListener("change", renderResults);
+  showOfflineEl.addEventListener("change", () => { saveSettings(); renderResults(); });
+
+  resultsList.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-copy]");
+    if (!btn) return;
+    const value = btn.getAttribute("data-copy") || "";
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      const old = btn.textContent;
+      btn.textContent = "Kopiert!";
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    } catch (_) {
+      // fallback
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); btn.textContent = "Kopiert!"; setTimeout(() => { btn.textContent = "Adresse kopieren"; }, 1200); } catch (_) {}
+      document.body.removeChild(ta);
+    }
+  });
+
+  [portsInput, concurrencyInput, platformInput].forEach((el) => {
+    el.addEventListener("change", saveSettings);
+  });
+
+  platformInput.addEventListener("change", () => {
+    const p = getPlatform();
+    const current = portsInput.value.trim();
+    if (p === "bedrock" && (current === "25565" || current === "")) {
+      portsInput.value = "19132";
+    } else if (p === "java" && current === "19132") {
+      portsInput.value = "25565";
+    }
+    saveSettings();
+  });
 
   // Allow Ctrl+Enter to start scan from inputs
   [ipInput, portsInput, concurrencyInput].forEach((el) => {
@@ -850,6 +960,7 @@
   });
 
   // Initial render
+  loadSettings();
   updateStats();
   setProgress(0, 0);
   setStatus("Bereit. Gib eine IP/einen Bereich ein oder nutze „Server finden“ für echte öffentliche Server.", "");

@@ -186,7 +186,7 @@ code {
 /* Form */
 .form-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 320px) 160px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px) 160px 160px;
   gap: 18px;
   align-items: start;
 }
@@ -208,7 +208,8 @@ code {
   min-height: 1.45em;
 }
 input[type="text"],
-input[type="number"] {
+input[type="number"],
+select {
   width: 100%;
   min-width: 0;
   padding: 12px 14px;
@@ -227,14 +228,19 @@ input[type="text"]::placeholder {
   color: #6f826c;
 }
 input[type="text"]:hover,
-input[type="number"]:hover {
+input[type="number"]:hover,
+select:hover {
   border-color: #567a52;
 }
 input[type="text"]:focus,
-input[type="number"]:focus {
+input[type="number"]:focus,
+select:focus {
   border-color: var(--green);
   box-shadow: 0 0 0 3px rgba(108, 196, 90, 0.15);
   background: #111811;
+}
+select {
+  cursor: pointer;
 }
 input[type="number"] {
   -moz-appearance: textfield;
@@ -642,6 +648,12 @@ input:focus-visible,
   gap: 6px 16px;
   font-size: 12px;
   color: #93a68f;
+}
+.copy-btn {
+  margin-top: 10px;
+  padding: 6px 10px;
+  font-size: 11px;
+  min-height: 30px;
 }
 .meta-item {
   display: inline-flex;
