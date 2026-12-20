@@ -20,9 +20,23 @@ A small static Minecraft server scanner for GitHub Pages.
    - **Auto Scan**: keep scanning public IPs and ports until you press Stop
 3. Results appear live in the list; export as JSON if needed.
 
+## Real local port scanner (no API)
+
+Browsers cannot do raw TCP port scanning. For real port scanning (no API), use the included Node.js scanner:
+
+```bash
+# Scan a target/range
+node port-scan.mjs --target play.hypixel.net --ports 25565
+node port-scan.mjs --range 192.168.1.1-192.168.1.255 --ports 25565-25570 --concurrency 200
+
+# Infinite random internet scan (real TCP + Minecraft status ping)
+node port-scan.mjs --random --ports 25565 --concurrency 300 --out results.json
+```
+
+It does real TCP connects and a Minecraft Java status handshake (MOTD/version/players) without any web API.
+
 ## Notes
 
-- **No fake data:** results come from real API responses (mcsrvstat.us status checks).
-- **Real Minecraft check:** a server is marked online only when the status API confirms it.
-- **Auto Scan:** real continuous checks, but hit rate across the whole internet is naturally low and API limits may slow it down.
-- Browsers cannot open raw TCP Minecraft connections, so checks are done through public APIs.
+- **GitHub Pages UI:** uses `mcsrvstat.us` because browsers cannot open raw TCP sockets.
+- **Local scanner:** `port-scan.mjs` does real port scanning with no API.
+- **Auto Scan:** hit rate across the whole internet is naturally low; use your own ranges for best results.
