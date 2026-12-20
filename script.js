@@ -675,6 +675,6 @@
   loadSettings();
   updateStats();
   setProgress(0, 0);
-  setStatus("Bereit. Manueller Scan, „Server finden“ (echte Liste) oder „Internet-Scan“ (läuft laufend durch öffentliche IPs).", "");
+  setStatus("Ready. Enter a target for manual scan or start Auto Scan.", "");
   renderResults();
 })();
