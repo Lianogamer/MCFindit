@@ -682,10 +682,12 @@
         setProgress((checkedCount % 100), 100);
         renderResults();
 
-        if (consecutiveErrors >= 60) {
-          stoppedBecauseErrorBurst = true;
-          if (abortController) abortController.abort(new Error("error-burst"));
-          return;
+        if (consecutiveErrors >= 30) {
+          // Back off on API errors/rate limits, then continue scanning.
+          setStatus("API errors/rate limit detected. Pausing 10s then continuing... (" + checkedCount + " checked, " + foundCount + " found)", "error");
+          await new Promise((resolve) => setTimeout(resolve, 10000));
+          consecutiveErrors = 0;
+          if (!abortController || abortController.signal.aborted) return;
         }
       }
     }
