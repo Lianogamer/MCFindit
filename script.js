@@ -13,6 +13,7 @@
   const concurrencyInput = document.getElementById("concurrencyInput");
   const scanBtn = document.getElementById("scanBtn");
   const randomBtn = document.getElementById("randomBtn");
+  const internetScanBtn = document.getElementById("internetScanBtn");
   const stopBtn = document.getElementById("stopBtn");
   const exportBtn = document.getElementById("exportBtn");
   const showOfflineEl = document.getElementById("showOffline");
@@ -27,9 +28,10 @@
 
   // ---------- State ----------
   const MAX_TARGETS = 1024;
-  const DEFAULT_CONCURRENCY = 6;
+  const DEFAULT_CONCURRENCY = 10;
   const REQUEST_TIMEOUT_MS = 12000;
   const DISCOVERY_BATCH_SIZE = 60;
+  const INTERNET_BATCH_SIZE = 40;
 
   let abortController = null;
   let scanning = false;
@@ -332,6 +334,33 @@
     return list;
   }
 
+  function isPublicIPv4Int(n) {
+    const a = (n >>> 24) & 255;
+    const b = (n >>> 16) & 255;
+    const c = (n >>> 8) & 255;
+    const d = n & 255;
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 192 && b === 0) return false;
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    if (a === 198 && b === 51 && c === 100) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
+    if (a >= 224) return false;
+    if (d === 0 || d === 255) return false;
+    return true;
+  }
+
+  function randomPublicIPv4() {
+    for (let tries = 0; tries < 80; tries++) {
+      const n = (Math.floor(Math.random() * 0xffffffff) >>> 0);
+      if (isPublicIPv4Int(n)) return intToIp(n);
+    }
+    return [Math.floor(Math.random() * 223) + 1, Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), Math.floor(Math.random() * 254) + 1].join(".");
+  }
+
   // ---------- Rendering ----------
   function renderResults() {
     const showOffline = showOfflineEl.checked;
@@ -488,7 +517,7 @@
   function getConcurrency() {
     let concurrency = Number(concurrencyInput.value);
     if (!Number.isFinite(concurrency) || concurrency < 1) concurrency = DEFAULT_CONCURRENCY;
-    if (concurrency > 20) concurrency = 20;
+    if (concurrency > 50) concurrency = 50;
     concurrencyInput.value = String(concurrency);
     return concurrency;
   }
@@ -497,6 +526,7 @@
     scanning = active;
     scanBtn.disabled = active;
     randomBtn.disabled = active;
+    if (internetScanBtn) internetScanBtn.disabled = active;
     stopBtn.disabled = !active;
     exportBtn.disabled = active || results.length === 0;
   }
@@ -825,6 +855,136 @@
     }
   }
 
+  async function runInternetScan() {
+    if (scanning) return;
+
+    const portResult = parsePorts(portsInput.value);
+    if (portResult.error) {
+      setStatus(portResult.error, "error");
+      portsInput.focus();
+      return;
+    }
+
+    const ports = portResult.ports;
+    const concurrency = getConcurrency();
+    const seen = new Set();
+
+    abortController = new AbortController();
+    results = [];
+    checkedCount = 0;
+    foundCount = 0;
+    totalCount = 0;
+    setScanningUI(true);
+    updateStats();
+    setProgress(0, 1);
+    setStatus("Internet-Scan gestartet: prüfe laufend öffentliche IPs (echte mcsrvstat.us-Prüfung) …", "running");
+    renderResults();
+
+    let nextIndex = 0;
+    let stoppedBecauseErrorBurst = false;
+    let consecutiveErrors = 0;
+
+    function nextTarget() {
+      for (let tries = 0; tries < 200; tries++) {
+        const host = randomPublicIPv4();
+        const port = ports[Math.floor(Math.random() * ports.length)];
+        const key = host.toLowerCase() + ":" + port;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // prevent unbounded memory growth in very long sessions
+        if (seen.size > 200000) seen.clear();
+        return { host, port };
+      }
+      return { host: randomPublicIPv4(), port: ports[0] || 25565 };
+    }
+
+    async function worker() {
+      while (true) {
+        if (!abortController || abortController.signal.aborted) return;
+        const target = nextTarget();
+        const i = nextIndex++;
+        totalCount = checkedCount + 1;
+
+        setStatus("Internet-Scan: prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " geprüft, " + foundCount + " gefunden) …", "running");
+
+        const res = await fetchServerStatus(target.host, target.port, abortController.signal);
+        if (res.aborted) return;
+
+        const online = !!(res.ok && res.data && res.data.online);
+        const entry = {
+          index: i,
+          host: target.host,
+          port: target.port,
+          online: online,
+          data: res.ok ? res.data : null,
+          error: res.ok ? null : (res.error || "Unbekannter Fehler"),
+          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+          ts: new Date().toISOString(),
+          source: "internet-scan",
+        };
+
+        // Keep memory bounded: store all online hits, but only last 500 offline entries.
+        results.push(entry);
+        if (!online) {
+          let offlineKept = 0;
+          for (let r = results.length - 1; r >= 0; r--) {
+            if (!results[r].online) {
+              offlineKept++;
+              if (offlineKept > 500) {
+                results.splice(r, 1);
+              }
+            }
+          }
+        }
+
+        checkedCount += 1;
+        if (online) {
+          foundCount += 1;
+          consecutiveErrors = 0;
+        } else if (res.ok) {
+          consecutiveErrors = 0;
+        } else {
+          consecutiveErrors += 1;
+        }
+
+        updateStats();
+        setProgress((checkedCount % 100), 100);
+        renderResults();
+
+        if (consecutiveErrors >= 60) {
+          stoppedBecauseErrorBurst = true;
+          if (abortController) abortController.abort(new Error("error-burst"));
+          return;
+        }
+      }
+    }
+
+    const workers = [];
+    for (let w = 0; w < concurrency; w++) workers.push(worker());
+
+    try {
+      await Promise.all(workers);
+    } catch (_) {
+      // ignore
+    }
+
+    const wasAborted = abortController ? abortController.signal.aborted : true;
+    setScanningUI(false);
+    abortController = null;
+    totalCount = checkedCount;
+    updateStats();
+    setProgress(1, 1);
+    renderResults();
+
+    if (stoppedBecauseErrorBurst) {
+      setStatus("Internet-Scan gestoppt: zu viele API-Fehler hintereinander. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "error");
+    } else if (wasAborted) {
+      setStatus("Internet-Scan gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "error");
+    } else {
+      setStatus("Internet-Scan beendet. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "done");
+    }
+  }
+
   function stopScan() {
     if (abortController) {
       abortController.abort(new Error("stopped"));
@@ -907,6 +1067,7 @@
   // ---------- Events ----------
   scanBtn.addEventListener("click", runScan);
   randomBtn.addEventListener("click", runRandomScan);
+  if (internetScanBtn) internetScanBtn.addEventListener("click", runInternetScan);
   stopBtn.addEventListener("click", stopScan);
   exportBtn.addEventListener("click", exportResults);
   showOfflineEl.addEventListener("change", () => { saveSettings(); renderResults(); });
@@ -963,6 +1124,6 @@
   loadSettings();
   updateStats();
   setProgress(0, 0);
-  setStatus("Bereit. Gib eine IP/einen Bereich ein oder nutze „Server finden“ für echte öffentliche Server.", "");
+  setStatus("Bereit. Manueller Scan, „Server finden“ (echte Liste) oder „Internet-Scan“ (läuft laufend durch öffentliche IPs).", "");
   renderResults();
 })();
