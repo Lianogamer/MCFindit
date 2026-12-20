@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MCFindit — Minecraft Server Scanner</title>
+  <meta name="description" content="Kleiner Minecraft-Server-Scanner: IPs und Ports prüfen und Server finden.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page-bg" aria-hidden="true">
+    <span class="block b1"></span>
+    <span class="block b2"></span>
+    <span class="block b3"></span>
+    <span class="block b4"></span>
+  </div>
+
+  <div class="app">
+    <header class="hero">
+      <p class="eyebrow">Minecraft Server Scanner</p>
+      <h1 class="logo">
+        <span class="logo-mc">MC</span><span class="logo-find">Findit</span>
+      </h1>
+      <p class="tagline">Finde Minecraft-Server per IP &amp; Port — direkt im Browser.</p>
+    </header>
+
+    <main>
+      <section class="panel controls" aria-labelledby="controls-heading">
+        <div class="panel-head">
+          <span class="panel-dot"></span>
+          <h2 id="controls-heading">Scan einstellen</h2>
+        </div>
+
+        <div class="form-grid">
+          <label class="field field-wide">
+            <span class="label">IP / Hostname / Bereich <span class="label-optional">(optional für Zufallssuche)</span></span>
+            <input id="ipInput" type="text" placeholder="z. B. play.hypixel.net  oder  192.168.1.1-192.168.1.50" autocomplete="off" spellcheck="false">
+            <span class="hint">Einzelne Adresse, Domain oder IPv4-Bereich. Leer lassen und „Zufallssuche“ nutzen, um zufällige öffentliche IPs zu prüfen.</span>
+          </label>
+
+          <label class="field">
+            <span class="label">Ports</span>
+            <input id="portsInput" type="text" value="25565" placeholder="25565, 25566, 25565-25570" autocomplete="off" spellcheck="false">
+            <span class="hint">Komma-getrennt oder als Bereich.</span>
+          </label>
+
+          <label class="field field-small">
+            <span class="label">Gleichzeitig</span>
+            <input id="concurrencyInput" type="number" min="1" max="20" value="6">
+            <span class="hint">Parallele Anfragen (1-20).</span>
+          </label>
+        </div>
+
+        <div class="actions">
+          <button id="scanBtn" class="btn btn-primary" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M20 20l-3.5-3.5"></path>
+            </svg>
+            Scan starten
+          </button>
+          <button id="randomBtn" class="btn btn-secondary" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M16 3h5v5"></path>
+              <path d="M4 20 21 3"></path>
+              <path d="M21 16v5h-5"></path>
+              <path d="M15 15 21 21"></path>
+              <path d="M4 4l5 5"></path>
+            </svg>
+            Zufallssuche
+          </button>
+          <button id="stopBtn" class="btn btn-ghost" type="button" disabled>Stoppen</button>
+          <p class="api-note">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="vertical-align:-2px;flex-shrink:0">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7v5l3 3"></path>
+            </svg>
+            Status wird über die öffentliche <a href="https://api.mcsrvstat.us/" target="_blank" rel="noopener noreferrer">mcsrvstat.us</a>-API geprüft (Browser können keine rohen TCP-Pings senden).
+          </p>
+        </div>
+      </section>
+
+      <section class="panel status-panel" aria-labelledby="status-heading">
+        <div class="status-bar">
+          <div class="status-left">
+            <span class="status-indicator" id="statusIndicator"></span>
+            <div>
+              <h2 id="status-heading" class="status-title">Status</h2>
+              <p id="statusText" class="status-text">Bereit. Gib eine IP oder einen Bereich ein.</p>
+            </div>
+          </div>
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-value" id="statChecked">0</span>
+              <span class="stat-label">Geprüft</span>
+            </div>
+            <div class="stat stat-found">
+              <span class="stat-value" id="statFound">0</span>
+              <span class="stat-label">Gefunden</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="statTotal">0</span>
+              <span class="stat-label">Gesamt</span>
+            </div>
+          </div>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Scan-Fortschritt">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </section>
+
+      <section class="results-section" aria-labelledby="results-heading">
+        <div class="results-head">
+          <h2 id="results-heading">Gefundene Server</h2>
+          <div class="results-head-right">
+            <label class="filter-toggle">
+              <input type="checkbox" id="showOffline">
+              <span>Auch Offline anzeigen</span>
+            </label>
+            <button id="exportBtn" class="btn btn-ghost btn-small" type="button" disabled>Als JSON exportieren</button>
+          </div>
+        </div>
+        <div id="resultsList" class="results-list">
+          <div class="empty-state" id="emptyState">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+              </svg>
+            </div>
+            <p class="empty-title">Noch keine Ergebnisse</p>
+            <p class="empty-text">Starte einen Scan, um Minecraft-Server zu finden.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>MCFindit &middot; Statischer Scanner für GitHub Pages &middot; Daten von <a href="https://api.mcsrvstat.us/" target="_blank" rel="noopener noreferrer">mcsrvstat.us</a></p>
+    </footer>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
