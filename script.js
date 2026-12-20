@@ -608,7 +608,7 @@
     setScanningUI(true);
     updateStats();
     setProgress(0, 1);
-    setStatus("Internet-Scan gestartet: prüfe laufend öffentliche IPs (echte mcsrvstat.us-Prüfung) …", "running");
+    setStatus("Internet scan started: continuously checking public IPs (real mcsrvstat.us checks) ...", "running");
     renderResults();
 
     let nextIndex = 0;
@@ -636,7 +636,7 @@
         const i = nextIndex++;
         totalCount = checkedCount + 1;
 
-        setStatus("Internet-Scan: prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " geprüft, " + foundCount + " found) …", "running");
+        setStatus("Internet scan: checking " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " checked, " + foundCount + " found) ...", "running");
 
         const res = await fetchServerStatus(target.host, target.port, abortController.signal);
         if (res.aborted) return;
@@ -708,11 +708,11 @@
     renderResults();
 
     if (stoppedBecauseErrorBurst) {
-      setStatus("Internet-Scan gestoppt: zu viele API-Fehler hintereinander. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
+      setStatus("Internet scan stopped. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found." + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
     } else if (wasAborted) {
-      setStatus("Internet-Scan gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
+      setStatus("Internet scan stopped. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found." + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
     } else {
-      setStatus("Internet-Scan beendet. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "done");
+      setStatus("Internet scan finished. " + checkedCount + " checked, " + foundCount + " real Minecraft servers found." + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "done");
     }
   }
 
