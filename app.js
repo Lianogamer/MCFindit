@@ -247,7 +247,7 @@
     }
 
     if (targets.length === 0) {
-      return { targets: [], error: "Keine gültigen Ziele gefunden." };
+      return { targets: [], error: "Keine gültigen Ziele found." };
     }
     if (targets.length > MAX_TARGETS) {
       return { targets: [], error: "Too many targets (" + targets.length + "). Max " + MAX_TARGETS + " per scan." };
@@ -303,6 +303,185 @@
     return host + ":" + port;
   }
 
+  function isPublicIPv4Int(n) {
+    const a = (n >>> 24) & 255;
+    const b = (n >>> 16) & 255;
+    const c = (n >>> 8) & 255;
+    const d = n & 255;
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 192 && b === 0) return false;
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    if (a === 198 && b === 51 && c === 100) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
+    if (a >= 224) return false;
+    if (d === 0 || d === 255) return false;
+    return true;
+  }
+
+  function randomPublicIPv4() {
+    for (let tries = 0; tries < 80; tries++) {
+      const n = (Math.floor(Math.random() * 0xffffffff) >>> 0);
+      if (isPublicIPv4Int(n)) return intToIp(n);
+    }
+    return [Math.floor(Math.random() * 223) + 1, Math.floor(Math.random() * 256), Math.floor(Math.random() * 256), Math.floor(Math.random() * 254) + 1].join(".");
+  }
+
+  function getPlatform() {
+    const v = platformInput ? String(platformInput.value || "java").toLowerCase() : "java";
+    return v === "bedrock" ? "bedrock" : "java";
+  }
+
+  function getStatusApiBase(platform) {
+    return platform === "bedrock"
+      ? "https://api.mcsrvstat.us/bedrock/3/"
+      : "https://api.mcsrvstat.us/3/";
+  }
+
+  function getConcurrency() {
+    let concurrency = Number(concurrencyInput.value);
+    if (!Number.isFinite(concurrency) || concurrency < 1) concurrency = DEFAULT_CONCURRENCY;
+    if (concurrency > 50) concurrency = 50;
+    concurrencyInput.value = String(concurrency);
+    return concurrency;
+  }
+
+  function setScanningUI(active) {
+    scanning = active;
+    scanBtn.disabled = active;
+    if (internetScanBtn) internetScanBtn.disabled = active;
+    stopBtn.disabled = !active;
+    exportBtn.disabled = active || results.length === 0;
+  }
+
+  async function fetchServerStatus(host, port, signal) {
+    const address = host + ":" + port;
+    const platform = getPlatform();
+    const url = getStatusApiBase(platform) + encodeURIComponent(address);
+    const started = performance.now();
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new Error("timeout")), REQUEST_TIMEOUT_MS);
+    const onAbort = () => timeout.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) timeout.abort(signal.reason);
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "Accept": "application/json" },
+        signal: timeout.signal,
+        cache: "no-store",
+      });
+      const latencyMs = Math.round(performance.now() - started);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      return { ok: true, data, latencyMs };
+    } catch (err) {
+      const latencyMs = Math.round(performance.now() - started);
+      if (signal && signal.aborted) return { ok: false, aborted: true, error: "Cancelled", latencyMs };
+      const msg = err && err.name === "AbortError" ? "Timeout" : (err && err.message ? err.message : "Request failed");
+      return { ok: false, error: msg, latencyMs };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  function renderResults() {
+    const showOffline = showOfflineEl.checked;
+    const visible = showOffline ? results : results.filter((r) => r.online);
+
+    if (visible.length === 0) {
+      const hasAny = results.length > 0;
+      resultsList.innerHTML =
+        '<div class="empty-state" id="emptyState">' +
+          '<div class="empty-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5">' +
+              '<rect x="3" y="3" width="7" height="7" rx="1"></rect>' +
+              '<rect x="14" y="3" width="7" height="7" rx="1"></rect>' +
+              '<rect x="3" y="14" width="7" height="7" rx="1"></rect>' +
+              '<rect x="14" y="14" width="7" height="7" rx="1"></rect>' +
+            '</svg>' +
+          '</div>' +
+          '<p class="empty-title">' + (hasAny ? "No online servers in this view" : "No results yet") + '</p>' +
+          '<p class="empty-text">' + (hasAny
+            ? "Enable \"Show offline too\" to see all checked addresses."
+            : "Start a scan to find Minecraft servers and their MOTDs.") + '</p>' +
+        '</div>';
+      return;
+    }
+
+    const sorted = visible.slice().sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.index - b.index;
+    });
+
+    resultsList.innerHTML = sorted.map((r) => buildCardHTML(r)).join("");
+  }
+
+  function buildCardHTML(r) {
+    const addr = formatAddress(r.host, r.port);
+    const icon = r.online ? getIcon(r.data) : null;
+    const motd = r.online ? normalizeMotd(r.data) : "";
+    const version = r.online ? getVersion(r.data) : "?";
+    const players = r.online ? getPlayers(r.data) : { online: null, max: null };
+    const hostname = r.data && r.data.hostname ? String(r.data.hostname) : "";
+    const ip = r.data && r.data.ip ? String(r.data.ip) : "";
+
+    const iconHTML = icon
+      ? '<img class="server-icon" src="' + escapeHtml(icon) + '" alt="Server icon" width="64" height="64" loading="lazy">'
+      : '<span class="server-icon-placeholder" aria-hidden="true">MC</span>';
+
+    const badgeHTML = r.online
+      ? '<span class="badge badge-online"><span class="badge-dot" aria-hidden="true"></span>Online</span>'
+      : '<span class="badge badge-offline"><span class="badge-dot" aria-hidden="true"></span>Offline</span>';
+
+    const motdHTML = motd
+      ? '<p class="server-motd">' + escapeHtml(motd) + '</p>'
+      : '<p class="server-motd muted">' + (r.online ? "No MOTD available." : (r.error ? escapeHtml(r.error) : "Offline or no Minecraft response.")) + '</p>';
+
+    const playerValue = (players.online !== null && players.max !== null)
+      ? escapeHtml(String(players.online)) + ' <span>/ ' + escapeHtml(String(players.max)) + '</span>'
+      : '<span>?</span>';
+
+    const metaParts = [];
+    if (hostname && hostname !== r.host) {
+      metaParts.push('<span class="meta-item"><span class="meta-label">Host:</span><span class="meta-value">' + escapeHtml(hostname) + '</span></span>');
+    }
+    if (ip && ip !== r.host) {
+      metaParts.push('<span class="meta-item"><span class="meta-label">IP:</span><span class="meta-value">' + escapeHtml(ip) + '</span></span>');
+    }
+    metaParts.push('<span class="meta-item"><span class="meta-label">Version:</span><span class="meta-value">' + escapeHtml(version) + '</span></span>');
+    metaParts.push('<span class="meta-item"><span class="meta-label">Port:</span><span class="meta-value">' + escapeHtml(String(r.port)) + '</span></span>');
+
+    const latencyHTML = typeof r.latencyMs === "number"
+      ? '<div class="latency">' + escapeHtml(String(r.latencyMs)) + ' ms</div>'
+      : '';
+
+    return (
+      '<article class="server-card' + (r.online ? '' : ' is-offline') + '" data-address="' + escapeHtml(addr) + '">' +
+        '<div class="server-icon-wrap">' + iconHTML + '</div>' +
+        '<div class="server-main">' +
+          '<div class="server-top">' +
+            '<h3 class="server-address">' + escapeHtml(addr) + '</h3>' +
+            badgeHTML +
+          '</div>' +
+          motdHTML +
+          '<div class="server-meta">' + metaParts.join("") + '</div>' +
+        '</div>' +
+        '<div class="server-side">' +
+          '<div class="player-count">' + playerValue + '</div>' +
+          '<div class="player-label">Players</div>' +
+          latencyHTML +
+          '<button class="btn btn-ghost btn-small copy-btn" type="button" data-copy="' + escapeHtml(addr) + '">Copy address</button>' +
+        '</div>' +
+      '</article>'
+    );
+  }
 
   async function scanTargetList(targets, options) {
     const opts = options || {};
@@ -457,7 +636,7 @@
         const i = nextIndex++;
         totalCount = checkedCount + 1;
 
-        setStatus("Internet-Scan: prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " geprüft, " + foundCount + " gefunden) …", "running");
+        setStatus("Internet-Scan: prüfe " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + " geprüft, " + foundCount + " found) …", "running");
 
         const res = await fetchServerStatus(target.host, target.port, abortController.signal);
         if (res.aborted) return;
@@ -529,11 +708,11 @@
     renderResults();
 
     if (stoppedBecauseErrorBurst) {
-      setStatus("Internet-Scan gestoppt: zu viele API-Fehler hintereinander. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "error");
+      setStatus("Internet-Scan gestoppt: zu viele API-Fehler hintereinander. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
     } else if (wasAborted) {
-      setStatus("Internet-Scan gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "error");
+      setStatus("Internet-Scan gestoppt. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "error");
     } else {
-      setStatus("Internet-Scan beendet. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server gefunden.", "done");
+      setStatus("Internet-Scan beendet. " + checkedCount + " geprüft, " + foundCount + " echte Minecraft-Server found.", "done");
     }
   }
 
