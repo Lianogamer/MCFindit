@@ -303,6 +303,110 @@
     return host + ":" + port;
   }
 
+
+  async function scanTargetList(targets, options) {
+    const opts = options || {};
+    const modeLabel = opts.modeLabel || "Scan";
+    const concurrency = getConcurrency();
+
+    abortController = new AbortController();
+    results = [];
+    checkedCount = 0;
+    foundCount = 0;
+    totalCount = targets.length;
+
+    setScanningUI(true);
+    updateStats();
+    setProgress(0, totalCount);
+    setStatus(modeLabel + ": " + totalCount + " target" + (totalCount === 1 ? "" : "s") + " ...", "running");
+    renderResults();
+
+    let nextIndex = 0;
+
+    async function worker() {
+      while (true) {
+        if (abortController.signal.aborted) return;
+        const i = nextIndex++;
+        if (i >= targets.length) return;
+
+        const target = targets[i];
+        setStatus("Checking " + formatAddress(target.host, target.port) + " (" + (checkedCount + 1) + "/" + totalCount + ") ...", "running");
+
+        const res = await fetchServerStatus(target.host, target.port, abortController.signal);
+        if (res.aborted) return;
+
+        const online = !!(res.ok && res.data && res.data.online);
+        const entry = {
+          index: i,
+          host: target.host,
+          port: target.port,
+          online: online,
+          data: res.ok ? res.data : null,
+          error: res.ok ? null : (res.error || "Unknown error"),
+          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+          ts: new Date().toISOString(),
+        };
+
+        results.push(entry);
+        checkedCount += 1;
+        if (online) foundCount += 1;
+
+        updateStats();
+        setProgress(checkedCount, totalCount);
+        renderResults();
+      }
+    }
+
+    const workerCount = Math.min(concurrency, targets.length);
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) workers.push(worker());
+    try { await Promise.all(workers); } catch (_) {}
+
+    const wasAborted = abortController.signal.aborted;
+    setScanningUI(false);
+    abortController = null;
+
+    setProgress(checkedCount, totalCount);
+    updateStats();
+    renderResults();
+
+    if (wasAborted) {
+      setStatus("Scan stopped. " + checkedCount + " of " + totalCount + " checked, " + foundCount + " found.", "error");
+    } else if (foundCount > 0) {
+      setStatus("Done. " + foundCount + " servers found (" + checkedCount + " checked).", "done");
+    } else {
+      setStatus("Done. No online Minecraft servers found (" + checkedCount + " checked).", "done");
+    }
+  }
+
+  async function runScan() {
+    if (scanning) return;
+
+    const rawIp = ipInput.value;
+    const rawPorts = portsInput.value;
+
+    const portResult = parsePorts(rawPorts);
+    if (portResult.error) {
+      setStatus(portResult.error, "error");
+      portsInput.focus();
+      return;
+    }
+
+    const targetResult = parseTargets(rawIp, portResult.ports);
+    if (targetResult.error) {
+      setStatus(targetResult.error, "error");
+      ipInput.focus();
+      return;
+    }
+
+    const targets = targetResult.targets;
+    if (targets.length === 0) {
+      setStatus("No targets to scan.", "error");
+      return;
+    }
+
+    await scanTargetList(targets, { modeLabel: "Scan" });
+  }
   async function runInternetScan() {
     if (scanning) return;
 
